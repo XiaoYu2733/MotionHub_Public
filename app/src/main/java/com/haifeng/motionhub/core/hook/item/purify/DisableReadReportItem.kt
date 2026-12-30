@@ -46,10 +46,13 @@ object ReadReportDisabler {
     private val loggedReadAll = AtomicBoolean(false)
 
     private val unitValue: Any? by lazy {
-        runCatching {
-            Class.forName("xkn.s1", false, HookEnv.hostClassLoader)
-                .getDeclaredField("a").apply { isAccessible = true }.get(null)
-        }.getOrNull() ?: Unit
+        val candidates = if (HostVersion.isLegacy) listOf("xkn.s1", "umn.s1") else listOf("umn.s1", "xkn.s1")
+        candidates.firstNotNullOfOrNull { name ->
+            runCatching {
+                Class.forName(name, false, HookEnv.hostClassLoader)
+                    .getDeclaredField("a").apply { isAccessible = true }.get(null)
+            }.getOrNull()
+        } ?: Unit
     }
 
     fun install() {
@@ -61,13 +64,20 @@ object ReadReportDisabler {
             return
         }
 
-        // sendConversationReadRequest(tjb.a chatTarget, long readSeq, Continuation): 发送 Message.Read
+        // sendConversationReadRequest：旧版 z0(tjb.a, long, Continuation)，新版 A0(skb.a, long, boolean, enn.a)
         val sendRead = managerClass.findMethodOrNull {
-            it.declaringClass == managerClass && it.name == "z0" && it.parameterCount == 3 &&
-                it.parameterTypes[0].name == "tjb.a" &&
-                it.parameterTypes[1] == Long::class.javaPrimitiveType
+            it.declaringClass == managerClass && (
+                (it.name == "z0" && it.parameterCount == 3 &&
+                    it.parameterTypes[0].name == "tjb.a" &&
+                    it.parameterTypes[1] == Long::class.javaPrimitiveType) ||
+                    (it.name == "A0" && it.parameterCount == 4 &&
+                        !it.parameterTypes[0].isPrimitive &&
+                        it.parameterTypes[1] == Long::class.javaPrimitiveType &&
+                        it.parameterTypes[2] == Boolean::class.javaPrimitiveType)
+                )
         }
         if (sendRead != null) {
+            val readName = sendRead.name
             sendRead.hookBefore { param ->
                 if (!featureActive) return@hookBefore
                 val target = param.args.getOrNull(0) ?: return@hookBefore
@@ -94,28 +104,73 @@ object ReadReportDisabler {
                     param.result = unitValue
                 }
             }
-            HookEnv.log("ReadReportDisabler: Message.Read hook installed")
+            HookEnv.log("ReadReportDisabler: Message.Read hook installed ($readName)")
         } else {
-            HookEnv.log("ReadReportDisabler: sendConversationReadRequest(z0) not found")
+            HookEnv.log("ReadReportDisabler: sendConversationReadRequest not found")
         }
 
-        // sendMessageReadAllRequest(int, Continuation): 发送 Message.ReadAll（全部已读也会上报私聊已读）
-        val sendReadAll = managerClass.findMethodOrNull {
+        // 旧版 sendMessageReadAllRequest(A0(int, hln.a))：发送 Message.ReadAll
+        val sendReadAllOld = managerClass.findMethodOrNull {
             it.declaringClass == managerClass && it.name == "A0" && it.parameterCount == 2 &&
                 it.parameterTypes[0] == Int::class.javaPrimitiveType &&
                 it.parameterTypes[1].name == "hln.a"
         }
-        if (sendReadAll != null) {
-            sendReadAll.hookBefore { param ->
+        if (sendReadAllOld != null) {
+            sendReadAllOld.hookBefore { param ->
                 if (!featureActive) return@hookBefore
                 if (loggedReadAll.compareAndSet(false, true)) {
                     MotionLog.i("read report: suppressing Message.ReadAll")
                 }
                 param.result = unitValue
             }
-            HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed")
-        } else {
-            HookEnv.log("ReadReportDisabler: sendMessageReadAllRequest(A0) not found")
+            HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed (A0)")
+        }
+
+        // 新版 Message.ReadAll 统一走 alb.d.a(boolean, List, List, String, String, int, Continuation)
+        if (HostVersion.isNew) {
+            val readAllSender = "alb.d".toHostClassOrNull()
+            val sendReadAllNew = readAllSender?.findMethodOrNull {
+                it.declaringClass == readAllSender &&
+                    it.name == "a" &&
+                    it.parameterCount == 7 &&
+                    it.parameterTypes[0] == Boolean::class.javaPrimitiveType &&
+                    it.parameterTypes[1].name == "java.util.List" &&
+                    it.parameterTypes[2].name == "java.util.List" &&
+                    it.parameterTypes[3] == String::class.java &&
+                    it.parameterTypes[4] == String::class.java &&
+                    it.parameterTypes[5] == Int::class.javaPrimitiveType
+            }
+            if (sendReadAllNew != null) {
+                sendReadAllNew.hookBefore { param ->
+                    if (!featureActive) return@hookBefore
+                    val fake = createFakeReadAllResponse()
+                    if (fake == null) {
+                        MotionLog.w("read report: fake ReadAll response unavailable, skip suppression")
+                        return@hookBefore
+                    }
+                    if (loggedReadAll.compareAndSet(false, true)) {
+                        MotionLog.i("read report: suppressing Message.ReadAll (new klink)")
+                    }
+                    param.result = fake
+                }
+                HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed (alb.d.a)")
+            } else {
+                HookEnv.log("ReadReportDisabler: new Message.ReadAll sender(alb.d.a) not found")
+            }
         }
     }
+
+    /**
+     * 新版 markAllConversationAsReadWithReadPending 会强转返回值为 alb.j 并读取 qmb.t4，
+     * 因此伪造一个 errorCode=0、响应为 qmb.t4(0) 的成功 PacketResponseData。
+     */
+    private fun createFakeReadAllResponse(): Any? = runCatching {
+        val jClass = Class.forName("alb.j", false, HookEnv.hostClassLoader)
+        val j = jClass.getDeclaredConstructor().newInstance()
+        val t4Class = Class.forName("qmb.t4", false, HookEnv.hostClassLoader)
+        val t4 = t4Class.getDeclaredConstructor(Long::class.javaPrimitiveType).newInstance(0L)
+        val responseField = jClass.getDeclaredField("i").apply { isAccessible = true }
+        responseField.set(j, t4)
+        j
+    }.onFailure { MotionLog.w("read report: create fake ReadAll response failed: ${it.message}") }.getOrNull()
 }

@@ -34,7 +34,8 @@ class ShowVideoRealCountItem : BaseSwitchFunctionHookItem() {
 
 private object VideoRealCountManager {
     private const val TEXT_UTILS_CLASS = "com.yxcorp.utility.TextUtils"
-    private const val SHARE_COUNT_HELPER_CLASS = "wvd.a"
+    private const val LEGACY_SHARE_COUNT_HELPER_CLASS = "wvd.a"
+    private const val NEW_SHARE_COUNT_HELPER_CLASS = "mwd.a"
     private const val COMMENT_VIEW_MODEL_CLASS =
         "com.kwai.slide.play.detail.common.rightactionbar.comment.CommentViewModel"
 
@@ -100,11 +101,12 @@ private object VideoRealCountManager {
         HookEnv.log("VideoRealCount: TextUtils.P hook installed")
     }
 
-    /** wvd.a.a(int,int,int,QPhoto)：视频页转发数量文本入口。 */
+    /** 旧版 wvd.a.a / 新版 mwd.a.a(int,int,int,QPhoto)：视频页转发数量文本入口。 */
     private fun hookShareCountHelper() {
-        val helper = SHARE_COUNT_HELPER_CLASS.toHostClassOrNull()
+        val helperName = if (HostVersion.isLegacy) LEGACY_SHARE_COUNT_HELPER_CLASS else NEW_SHARE_COUNT_HELPER_CLASS
+        val helper = helperName.toHostClassOrNull()
         if (helper == null) {
-            HookEnv.log("VideoRealCount: $SHARE_COUNT_HELPER_CLASS not found")
+            HookEnv.log("VideoRealCount: $helperName not found")
             return
         }
         val getShareText = helper.findMethodOrNull {
@@ -116,7 +118,7 @@ private object VideoRealCountManager {
                 it.parameterTypes[2] == Int::class.javaPrimitiveType
         }
         if (getShareText == null) {
-            HookEnv.log("VideoRealCount: wvd.a.a not found")
+            HookEnv.log("VideoRealCount: $helperName.a not found")
             return
         }
         getShareText.hookAfter { param ->
@@ -131,7 +133,7 @@ private object VideoRealCountManager {
                 ?: return@hookAfter
             param.result = count.toString()
         }
-        HookEnv.log("VideoRealCount: wvd.a.a hook installed")
+        HookEnv.log("VideoRealCount: $helperName.a hook installed")
     }
 
     private fun computeShareCount(type: Int, mode: Int, minThreshold: Int, photo: Any?): Int? {

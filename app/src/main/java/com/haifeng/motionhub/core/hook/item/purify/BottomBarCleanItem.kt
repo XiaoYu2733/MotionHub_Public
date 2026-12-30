@@ -151,14 +151,8 @@ object BottomBarCleaner {
                     ?.invoke(tabNode)
             }.getOrNull()
             if (identifier != null) {
-                type = runCatching {
-                    identifier.javaClass.allFields().firstOrNull { it.name == "type" }
-                        ?.apply { isAccessible = true }?.get(identifier) as? String
-                }.getOrNull()
-                id = runCatching {
-                    identifier.javaClass.allFields().firstOrNull { it.name == "id" }
-                        ?.apply { isAccessible = true }?.get(identifier) as? String
-                }.getOrNull()
+                type = readIdentifier(identifier, "type")
+                id = readIdentifier(identifier, "id")
             }
         }
         val text = runCatching {
@@ -166,6 +160,20 @@ object BottomBarCleaner {
                 ?.invoke(view)?.toString()
         }.getOrNull()
         return TabInfo(type, id, text)
+    }
+
+    private fun readIdentifier(identifier: Any, name: String): String? {
+        val getter = "get" + name.replaceFirstChar { it.uppercaseChar() }
+        val viaGetter = runCatching {
+            identifier.javaClass.methods.firstOrNull {
+                it.parameterCount == 0 && (it.name == getter || it.name == name)
+            }?.invoke(identifier) as? String
+        }.getOrNull()
+        if (!viaGetter.isNullOrEmpty()) return viaGetter
+        return runCatching {
+            identifier.javaClass.allFields().firstOrNull { it.name == name }
+                ?.apply { isAccessible = true }?.get(identifier) as? String
+        }.getOrNull()
     }
 
     private fun applyTabView(view: View) {

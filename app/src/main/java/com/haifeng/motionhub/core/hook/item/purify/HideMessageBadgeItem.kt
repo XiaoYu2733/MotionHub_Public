@@ -40,10 +40,19 @@ class HideMessageBadgeItem : BaseSwitchFunctionHookItem() {
 }
 
 private object HideMessageBadgeManager {
-    private const val PRESENTER_CLASS = "fui.a"
-    private const val BADGE_CLASS = "be9.k"
+    private const val LEGACY_PRESENTER_CLASS = "fui.a"
+    private const val NEW_PRESENTER_CLASS = "qvi.a"
+    private const val LEGACY_BADGE_CLASS = "be9.k"
+    private const val NEW_BADGE_CLASS = "ze9.k"
     private const val BOTTOM_TAB_VIEW_CLASS =
         "com.yxcorp.gifshow.homepage.kcube.actionbar.bottom.widget.BottomTabView"
+
+    private val presenterClassName: String
+        get() = if (HostVersion.isLegacy) LEGACY_PRESENTER_CLASS else NEW_PRESENTER_CLASS
+    private val badgeClassName: String
+        get() = if (HostVersion.isLegacy) LEGACY_BADGE_CLASS else NEW_BADGE_CLASS
+    private val applyMethodName: String
+        get() = if (HostVersion.isLegacy) "oi" else "wi"
 
     @Volatile
     var featureActive: Boolean = false
@@ -57,19 +66,22 @@ private object HideMessageBadgeManager {
     fun install() {
         if (installed) return
         installed = true
-        val presenterClass = PRESENTER_CLASS.toHostClassOrNull()
+        val presenterName = presenterClassName
+        val presenterClass = presenterName.toHostClassOrNull()
         if (presenterClass == null) {
-            HookEnv.log("HideMessageBadge: $PRESENTER_CLASS not found")
+            HookEnv.log("HideMessageBadge: $presenterName not found")
             return
         }
-        // fui.a.oi(be9.k)：把 TabelBadge 应用到 BottomTabView 前拦截，消息 Tab 替换为隐藏 badge
+        // 旧版 fui.a.oi(be9.k)，新版 qvi.a.wi(ze9.k)：把 TabelBadge 应用到 BottomTabView 前拦截，消息 Tab 替换为隐藏 badge
+        val methodName = applyMethodName
         val applyBadge = presenterClass.findMethodOrNull {
             it.declaringClass == presenterClass &&
-                it.name == "oi" &&
-                it.parameterCount == 1
+                it.name == methodName &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0].name == badgeClassName
         }
         if (applyBadge == null) {
-            HookEnv.log("HideMessageBadge: fui.a.oi not found")
+            HookEnv.log("HideMessageBadge: $presenterName.$methodName not found")
             return
         }
         applyBadge.hookBefore { param ->
@@ -83,21 +95,30 @@ private object HideMessageBadgeManager {
                 MotionLog.i("hide message badge: suppressed message tab badge")
             }
         }
-        HookEnv.log("HideMessageBadge: hook installed")
+        HookEnv.log("HideMessageBadge: $presenterName.$methodName hook installed")
     }
 
     private fun isMessageTab(presenter: Any?): Boolean {
         val tabNode = runCatching { presenter?.getFieldValueOrNull("h") }.getOrNull() ?: return false
         val identifier = runCatching { tabNode.callMethod("g1") }.getOrNull() ?: return false
-        val type = runCatching { identifier.getFieldValueOrNull("type")?.toString() }
-            .getOrNull()?.trim()?.lowercase().orEmpty()
-        val id = runCatching { identifier.getFieldValueOrNull("id")?.toString() }
-            .getOrNull()?.trim()?.lowercase().orEmpty()
+        val type = readIdentifierValue(identifier, "type").lowercase()
+        val id = readIdentifierValue(identifier, "id").lowercase()
         return type == "ato_msg" || type == "ato_message" || id == "msg" || id == "message"
     }
 
+    private fun readIdentifierValue(identifier: Any, name: String): String {
+        val getter = "get" + name.replaceFirstChar { it.uppercaseChar() }
+        val viaGetter = runCatching {
+            identifier.javaClass.methods.firstOrNull {
+                it.parameterCount == 0 && (it.name == getter || it.name == name)
+            }?.invoke(identifier)
+        }.getOrNull()
+        val viaField = runCatching { identifier.getFieldValueOrNull(name) }.getOrNull()
+        return (viaGetter ?: viaField)?.toString()?.trim().orEmpty()
+    }
+
     private fun createHiddenBadge(): Any? {
-        val badgeClass = BADGE_CLASS.toHostClassOrNull() ?: return null
+        val badgeClass = badgeClassName.toHostClassOrNull() ?: return null
         return runCatching {
             badgeClass.findMethodOrNull {
                 it.name == "h" && it.parameterCount == 0 && Modifier.isStatic(it.modifiers)
@@ -119,10 +140,11 @@ private object HideMessageBadgeManager {
         if (view.javaClass.name == BOTTOM_TAB_VIEW_CLASS && isMessageBottomTabView(view)) {
             val badge = if (featureActive) createHiddenBadge() else lastMessageBadge
             if (badge != null) {
+                val targetBadgeName = badgeClassName
                 runCatching {
                     view.javaClass.findMethodOrNull {
                         it.name == "a" && it.parameterCount == 1 &&
-                            it.parameterTypes[0].name == BADGE_CLASS
+                            it.parameterTypes[0].name == targetBadgeName
                     }?.invoke(view, badge)
                 }
             }

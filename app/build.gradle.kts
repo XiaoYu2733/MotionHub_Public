@@ -43,7 +43,6 @@ android {
 
     buildTypes {
         release {
-            // 开源版本使用 debug 签名保证可直接安装，正式发布请自行配置签名
             signingConfig = signingConfigs.getByName("debug")
         }
     }

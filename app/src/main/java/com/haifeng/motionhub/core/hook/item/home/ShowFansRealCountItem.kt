@@ -30,7 +30,8 @@ class ShowFansRealCountItem : BaseSwitchFunctionHookItem() {
 }
 
 private object FansRealCountManager {
-    private const val FOLLOW_LIKE_PRESENTER_CLASS = "y8l.x"
+    private const val LEGACY_PRESENTER_CLASS = "y8l.x"
+    private const val NEW_PRESENTER_CLASS = "sal.x"
 
     @Volatile
     var featureActive: Boolean = false
@@ -41,13 +42,16 @@ private object FansRealCountManager {
     fun install() {
         if (installed) return
         installed = true
-        val presenter = FOLLOW_LIKE_PRESENTER_CLASS.toHostClassOrNull()
+        val legacy = HostVersion.isLegacy
+        val presenterName = if (legacy) LEGACY_PRESENTER_CLASS else NEW_PRESENTER_CLASS
+        val presenter = presenterName.toHostClassOrNull()
         if (presenter == null) {
-            HookEnv.log("FansRealCount: $FOLLOW_LIKE_PRESENTER_CLASS not found")
+            HookEnv.log("FansRealCount: $presenterName not found")
             return
         }
-        // qi(long)：粉丝数；ri(long)：关注数 / 获赞数 / 朋友数
-        for (name in listOf("qi", "ri")) {
+        // 旧版 qi(long)/ri(long)，新版 yi(long)/zi(long)：粉丝数 / 关注、获赞、朋友数
+        val names = if (legacy) listOf("qi", "ri") else listOf("yi", "zi")
+        for (name in names) {
             val format = presenter.findMethodOrNull {
                 it.declaringClass == presenter &&
                     it.name == name &&
@@ -59,10 +63,10 @@ private object FansRealCountManager {
                 val value = param.args.getOrNull(0) as? Long ?: return@hookAfter
                 param.result = value.toString()
                 if (logged.compareAndSet(false, true)) {
-                    MotionLog.i("real profile count: $name hook active")
+                    MotionLog.i("real profile count: $presenterName.$name hook active")
                 }
             }
-            HookEnv.log("FansRealCount: y8l.x.$name hook installed=${format != null}")
+            HookEnv.log("FansRealCount: $presenterName.$name hook installed=${format != null}")
         }
     }
 }

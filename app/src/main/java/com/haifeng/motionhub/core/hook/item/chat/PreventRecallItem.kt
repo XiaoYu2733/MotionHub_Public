@@ -17,6 +17,7 @@ import com.haifeng.motionhub.core.log.MotionLog
 import com.haifeng.motionhub.core.util.HostVersion
 import com.haifeng.motionhub.core.util.callMethod
 import com.haifeng.motionhub.core.util.findMethodOrNull
+import com.haifeng.motionhub.core.util.getFieldValueOrNull
 import com.haifeng.motionhub.core.util.toHostClassOrNull
 import java.util.Collections
 import java.util.WeakHashMap
@@ -45,15 +46,11 @@ class PreventRecallItem : BaseSwitchFunctionHookItem() {
 }
 
 private object PreventRecallManager {
-    private const val MESSAGE_LIST_CONVERTER_CLASS = "kzj.j"
-    private const val MESSAGE_INTERCEPTOR_CLASS = "jpj.a"
-    private const val MESSAGE_FACTORY_CLASS = "gta.e"
     private const val MESSAGE_STORAGE_CLASS =
         "com.kwai.kmp.imsdk.internal.logic.message.storage.IMMessageStorage"
     private const val RECALLED_MSG_CLASS = "com.kwai.imsdk.msg.RecalledMsg"
     private const val K_RECALLED_MSG_CLASS = "com.yxcorp.gifshow.message.sdk.message.KRecalledMsg"
     private const val CURRENT_USER_CLASS = "com.kwai.framework.model.user.QCurrentUser"
-    private const val PRESENTER_BASE_CLASS = "wuj.i"
 
     @Volatile
     var featureActive: Boolean = false
@@ -68,61 +65,20 @@ private object PreventRecallManager {
     fun install() {
         if (installed) return
         installed = true
-        // 新架构 KMP 消息 -> 应用消息的统一转换入口：jpj.a.y(KwaiMsg) -> KwaiMsg
-        // 聊天消息变更回调（ynj.j2$d0）和消息列表刷新都走这里
-        val interceptor = MESSAGE_INTERCEPTOR_CLASS.toHostClassOrNull()
-        val interceptMethod = interceptor?.findMethodOrNull {
-            it.declaringClass == interceptor &&
-                it.name == "y" &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == "com.kwai.imsdk.msg.KwaiMsg"
-        }
-        interceptMethod?.hookAfter { param ->
-            if (!featureActive) return@hookAfter
-            val replaced = restoreOriginMessage(param.result, "jpj.a.y") ?: return@hookAfter
-            param.result = replaced
-        }
+        val legacy = HostVersion.isLegacy
 
-        // 新消息列表统一转换入口：kzj.j.c(KwaiMsg) -> KwaiMsg
-        val converter = MESSAGE_LIST_CONVERTER_CLASS.toHostClassOrNull()
-        val convertMethod = converter?.findMethodOrNull {
-            it.declaringClass == converter &&
-                it.name == "c" &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == "com.kwai.imsdk.msg.KwaiMsg"
-        }
-        convertMethod?.hookAfter { param ->
-            if (!featureActive) return@hookAfter
-            val replaced = restoreOriginMessage(param.result, "kzj.j.c") ?: return@hookAfter
-            param.result = replaced
-        }
-
-        // 应用层消息工厂：gta.e.a(kta.a) -> KwaiMsg，覆盖旧链路转换
-        val factory = MESSAGE_FACTORY_CLASS.toHostClassOrNull()
-        val factoryMethod = factory?.findMethodOrNull {
-            it.declaringClass == factory &&
-                it.name == "a" &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == "kta.a"
-        }
-        factoryMethod?.hookAfter { param ->
-            if (!featureActive) return@hookAfter
-            val replaced = restoreOriginMessage(param.result, "gta.e.a") ?: return@hookAfter
-            param.result = replaced
-        }
-
-        // 消息类型工厂（插件链路与旧链路共用）：n6k.a.a(kta.a, int) -> KwaiMsg
-        val typeFactory = "n6k.a".toHostClassOrNull()
-        val typeFactoryMethod = typeFactory?.findMethodOrNull {
-            it.declaringClass == typeFactory &&
-                it.name == "a" &&
-                it.parameterCount == 2 &&
-                it.parameterTypes[1] == Int::class.javaPrimitiveType
-        }
-        typeFactoryMethod?.hookAfter { param ->
-            if (!featureActive) return@hookAfter
-            val replaced = restoreOriginMessage(param.result, "n6k.a.a") ?: return@hookAfter
-            param.result = replaced
+        // 新架构 KMP 消息 -> 应用消息转换入口：消息列表/聊天刷新/插件转换
+        var conversionHooks = 0
+        if (legacy) {
+            if (hookConversion("jpj.a", "y", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
+            if (hookConversion("kzj.j", "c", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
+            if (hookConversion("gta.e", "a", "kta.a")) conversionHooks++
+            if (hookTypeFactory("n6k.a", "a", "kta.a")) conversionHooks++
+        } else {
+            if (hookConversion("x0k.j", "c", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
+            if (hookConversion("vqj.a", "y", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
+            if (hookConversion("fua.e", "a", "jua.a")) conversionHooks++
+            if (hookTypeFactory("b8k.a", "a", "jua.a")) conversionHooks++
         }
 
         // KMP 本地消息入库保护：对方撤回时若本地已缓存原始消息，不再让撤回消息覆盖数据库
@@ -164,7 +120,8 @@ private object PreventRecallManager {
             }
         }
         // 撤回气泡不再追加“重新编辑”链接，只显示统一文案
-        val recallHelper = "vak.d2".toHostClassOrNull()
+        val recallHelperName = if (legacy) "vak.d2" else "jck.j2"
+        val recallHelper = recallHelperName.toHostClassOrNull()
         val isSelfSender = recallHelper?.findMethodOrNull {
             it.declaringClass == recallHelper &&
                 it.name == "g" &&
@@ -179,11 +136,13 @@ private object PreventRecallManager {
             }
         }
 
-        // 所有消息气泡的统一绑定入口：对已还原的撤回消息，在原消息气泡上贴“该消息已撤回”标签
-        val presenterBase = PRESENTER_BASE_CLASS.toHostClassOrNull()
+        // 所有消息气泡的统一绑定入口：旧版 wuj.i.d2，新版 jwj.i.a2
+        val presenterClassName = if (legacy) "wuj.i" else "jwj.i"
+        val presenterMethodName = if (legacy) "d2" else "a2"
+        val presenterBase = presenterClassName.toHostClassOrNull()
         val presenterBindMethod = presenterBase?.findMethodOrNull {
             it.declaringClass == presenterBase &&
-                it.name == "d2" &&
+                it.name == presenterMethodName &&
                 it.parameterCount == 3 &&
                 it.parameterTypes[0].name == "com.kwai.imsdk.msg.KwaiMsg"
         }
@@ -199,11 +158,45 @@ private object PreventRecallManager {
         }
 
         HookEnv.log(
-            "PreventRecall: hooks installed (intercept=${interceptMethod != null}, " +
-                "convert=${convertMethod != null}, factory=${factoryMethod != null}, " +
-                "typeFactory=${typeFactoryMethod != null}, summary=${summaryMethod != null}, " +
-                "notice=${noticeMethod != null}, presenter=${presenterBindMethod != null})"
+            "PreventRecall: hooks installed (conversion=$conversionHooks, summary=${summaryMethod != null}, " +
+                "notice=${noticeMethod != null}, selfSender=$recallHelperName.${isSelfSender != null}, " +
+                "presenter=$presenterClassName.$presenterMethodName=${presenterBindMethod != null})"
         )
+    }
+
+    private fun hookConversion(className: String, methodName: String, paramTypeName: String): Boolean {
+        val cls = className.toHostClassOrNull() ?: return false
+        val method = cls.findMethodOrNull {
+            it.declaringClass == cls &&
+                it.name == methodName &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0].name == paramTypeName
+        } ?: return false
+        val label = "$className.$methodName"
+        method.hookAfter { param ->
+            if (!featureActive) return@hookAfter
+            val replaced = restoreOriginMessage(param.result, label) ?: return@hookAfter
+            param.result = replaced
+        }
+        return true
+    }
+
+    private fun hookTypeFactory(className: String, methodName: String, paramTypeName: String): Boolean {
+        val cls = className.toHostClassOrNull() ?: return false
+        val method = cls.findMethodOrNull {
+            it.declaringClass == cls &&
+                it.name == methodName &&
+                it.parameterCount == 2 &&
+                it.parameterTypes[0].name == paramTypeName &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: return false
+        val label = "$className.$methodName"
+        method.hookAfter { param ->
+            if (!featureActive) return@hookAfter
+            val replaced = restoreOriginMessage(param.result, label) ?: return@hookAfter
+            param.result = replaced
+        }
+        return true
     }
 
     private fun hookStorage(methodName: String) {
@@ -220,7 +213,7 @@ private object PreventRecallManager {
             var dropped = 0
             val filtered = ArrayList<Any?>(list.size)
             for (item in list) {
-                if (item != null && isOtherRecallMessage(item, useKmpAccessors = true) &&
+                if (item != null && isOtherRecallMessage(item) &&
                     OriginalMessageCache.find(item) != null
                 ) {
                     dropped++
@@ -244,7 +237,7 @@ private object PreventRecallManager {
             return null
         }
         // 自己主动撤回的消息不恢复，继续显示撤回提示
-        val sender = runCatching { message.callMethod("getSender") as? String }.getOrNull()
+        val sender = senderOf(message)
         val myId = currentUserId()
         if (!myId.isNullOrEmpty() && sender == myId) return null
         // 优先使用此前缓存的原始消息对象，不依赖撤回包内是否携带原消息内容
@@ -265,7 +258,6 @@ private object PreventRecallManager {
         if (origin == null) {
             if (loggedMiss.compareAndSet(false, true)) {
                 val seq = runCatching { message.callMethod("getSeq") }.getOrNull()
-                val sender = runCatching { message.callMethod("getSender") as? String }.getOrNull()
                 MotionLog.w("prevent recall: failed to restore msg from $source seq=$seq sender=$sender")
             }
             return null
@@ -273,7 +265,7 @@ private object PreventRecallManager {
         OriginalMessageCache.remember(origin)
         if (logged.compareAndSet(false, true)) {
             val seq = runCatching { message.callMethod("getSeq") }.getOrNull()
-            val type = runCatching { origin.callMethod("getMsgType") }.getOrNull()
+            val type = msgTypeOf(origin)
             MotionLog.i("prevent recall: restored recalled message from origin seq=$seq type=$type source=$source")
         }
         RestoredRecallTracker.mark(message)
@@ -300,13 +292,13 @@ private object PreventRecallManager {
     }
 
     private fun originMessage(message: Any): Any? {
-        val sender = runCatching { message.callMethod("getSender") as? String }.getOrNull()
+        val sender = senderOf(message)
         val myId = currentUserId()
         // 自己主动撤回的消息不恢复
         if (!myId.isNullOrEmpty() && sender == myId) return null
         val origin = runCatching { message.callMethod("getOriginMsg") }.getOrNull() ?: return null
         // 文本消息若未携带原始内容则不替换，避免出现空气泡
-        val msgType = runCatching { origin.callMethod("getMsgType") as? Int }.getOrNull()
+        val msgType = msgTypeOf(origin)
         if (msgType == 0) {
             val text = runCatching { origin.callMethod("getText") as? String }.getOrNull()
             if (text.isNullOrEmpty()) return null
@@ -314,27 +306,28 @@ private object PreventRecallManager {
         return origin
     }
 
+    private fun msgTypeOf(obj: Any): Int? {
+        val direct = runCatching { obj.callMethod("getMsgType") as? Int }.getOrNull()
+        return direct ?: runCatching { obj.callMethod("F") as? Int }.getOrNull()
+    }
+
+    private fun senderOf(obj: Any): String? {
+        val direct = runCatching { obj.callMethod("getSender") as? String }.getOrNull()
+        return direct ?: runCatching { obj.callMethod("n") as? String }.getOrNull()
+    }
+
     private fun isRecalledMessage(obj: Any): Boolean {
         if (generateSequence(obj.javaClass) { it.superclass }.any { cls ->
                 cls.name == RECALLED_MSG_CLASS || cls.name == K_RECALLED_MSG_CLASS
             }
         ) return true
-        val msgType = runCatching { obj.callMethod("getMsgType") as? Int }.getOrNull()
-        return msgType == 11
+        return msgTypeOf(obj) == 11
     }
 
-    private fun isOtherRecallMessage(message: Any, useKmpAccessors: Boolean): Boolean {
-        val msgType = if (useKmpAccessors) {
-            runCatching { message.callMethod("F") as? Int }.getOrNull()
-        } else {
-            runCatching { message.callMethod("getMsgType") as? Int }.getOrNull()
-        } ?: return false
+    private fun isOtherRecallMessage(message: Any): Boolean {
+        val msgType = msgTypeOf(message) ?: return false
         if (msgType != 11) return false
-        val sender = if (useKmpAccessors) {
-            runCatching { message.callMethod("n") as? String }.getOrNull()
-        } else {
-            runCatching { message.callMethod("getSender") as? String }.getOrNull()
-        }
+        val sender = senderOf(message)
         val myId = currentUserId()
         return myId.isNullOrEmpty() || sender != myId
     }
@@ -430,9 +423,7 @@ private object RecallBadge {
             HookEnv.runOnUi { apply(presenter, message) }
             return
         }
-        val container = runCatching {
-            presenter.javaClass.getMethod("C1").invoke(presenter) as? ViewGroup
-        }.getOrNull() ?: return
+        val container = resolveContainer(presenter) ?: return
         val marked = message != null && RestoredRecallTracker.isMarked(message)
         synchronized(badges) {
             val existing = badges[container]
@@ -451,6 +442,19 @@ private object RecallBadge {
             runCatching { container.addView(badge, createLayoutParams(container)) }
                 .onSuccess { badges[container] = badge }
         }
+    }
+
+    private fun resolveContainer(presenter: Any): ViewGroup? {
+        for (name in listOf("z1", "C1")) {
+            val view = runCatching {
+                presenter.javaClass.methods.firstOrNull {
+                    it.name == name && it.parameterCount == 0 &&
+                        ViewGroup::class.java.isAssignableFrom(it.returnType)
+                }?.invoke(presenter) as? ViewGroup
+            }.getOrNull()
+            if (view != null) return view
+        }
+        return runCatching { presenter.getFieldValueOrNull("b") as? ViewGroup }.getOrNull()
     }
 
     private fun createBadge(container: ViewGroup): TextView? {

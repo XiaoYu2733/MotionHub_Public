@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.haifeng.motionhub.R
+import com.haifeng.motionhub.core.HookEnv
 import com.haifeng.motionhub.core.log.MotionLog
 import com.haifeng.motionhub.core.parser.ImageDownloadItem
 import com.haifeng.motionhub.core.parser.MediaDownloader
@@ -368,9 +369,9 @@ private sealed interface ThumbLoadState {
 
 /** 轻量缩略图加载器：自动尝试 CDN 备用地址，限制并发并下采样，避免加载失败或内存过高。 */
 private object ImageThumbLoader {
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/14.11.20.51705"
+    private val UA: String
+        get() = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/${HookEnv.hostVersionName.ifEmpty { "14.11.40.51911" }}"
     private const val MAX_THUMB_PX = 360
     private const val MAX_BYTES = 20 * 1024 * 1024
 

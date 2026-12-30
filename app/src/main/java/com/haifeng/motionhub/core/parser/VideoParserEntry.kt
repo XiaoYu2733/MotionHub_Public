@@ -64,7 +64,8 @@ object VideoParserEntry : BaseHookItem() {
     private const val SHARE_CONTROLLER = "com.kwai.sharelib.a"
     private const val OPERATION_MODEL = "com.yxcorp.gifshow.share.OperationModel"
     private const val SHARE_Q = "com.yxcorp.gifshow.share.q"
-    private const val HKH_C = "hkh.c"
+    private const val LEGACY_HKH_C = "hkh.c"
+    private const val NEW_HKH_A = "hkh.a"
 
     override fun loadHook(classLoader: ClassLoader) {
         if (!HostVersion.isSupported()) {
@@ -82,21 +83,39 @@ object VideoParserEntry : BaseHookItem() {
         val qphotoClass = ShareMediaStore.qphotoClass()
         val baseFeedClass = ShareMediaStore.baseFeedClass()
 
-        // 1) 滑播桥接事件里的 hkh.c(QPhoto)
-        val hkhC = HKH_C.toHostClassOrNull()
-        if (hkhC != null && qphotoClass != null) {
-            var count = 0
-            hkhC.declaredConstructors.forEach { ctor ->
-                if (ctor.parameterCount == 1 && qphotoClass.isAssignableFrom(ctor.parameterTypes[0])) {
-                    runCatching {
-                        ctor.hook(before = { p -> ShareMediaStore.setFromQPhoto(p.args.getOrNull(0)) })
-                        count++
-                    }.onFailure { MotionLog.w("hook hkh.c constructor failed: ${it.message}") }
+        // 1) 滑播桥接事件：旧版 hkh.c(QPhoto)，新版 hkh.a.a(QPhoto, KmpSlideItemContext)
+        if (HostVersion.isLegacy) {
+            val hkhC = LEGACY_HKH_C.toHostClassOrNull()
+            if (hkhC != null && qphotoClass != null) {
+                var count = 0
+                hkhC.declaredConstructors.forEach { ctor ->
+                    if (ctor.parameterCount == 1 && qphotoClass.isAssignableFrom(ctor.parameterTypes[0])) {
+                        runCatching {
+                            ctor.hook(before = { p -> ShareMediaStore.setFromQPhoto(p.args.getOrNull(0)) })
+                            count++
+                        }.onFailure { MotionLog.w("hook hkh.c constructor failed: ${it.message}") }
+                    }
                 }
+                HookEnv.log("video parser capture hkh.c: hooked=$count")
+            } else {
+                HookEnv.log("video parser capture hkh.c missing: hkh=${hkhC != null} qphoto=${qphotoClass != null}")
             }
-            HookEnv.log("video parser capture hkh.c: hooked=$count")
         } else {
-            HookEnv.log("video parser capture hkh.c missing: hkh=${hkhC != null} qphoto=${qphotoClass != null}")
+            val hkhA = NEW_HKH_A.toHostClassOrNull()
+            if (hkhA != null && qphotoClass != null) {
+                val routeMethod = hkhA.findMethodOrNull {
+                    it.declaringClass == hkhA &&
+                        it.name == "a" &&
+                        it.parameterCount == 2 &&
+                        qphotoClass.isAssignableFrom(it.parameterTypes[0])
+                }
+                routeMethod?.hook(before = { p ->
+                    ShareMediaStore.setFromQPhoto(p.args.getOrNull(0))
+                })
+                HookEnv.log("video parser capture hkh.a.a: hooked=${routeMethod != null}")
+            } else {
+                HookEnv.log("video parser capture hkh.a missing: hkh=${hkhA != null} qphoto=${qphotoClass != null}")
+            }
         }
 
         // 2) OperationModel(BaseFeed ...) 兜底捕获
@@ -134,13 +153,15 @@ object VideoParserEntry : BaseHookItem() {
             HookEnv.log("video parser capture sharelib.a missing")
         }
 
-        // 4) 旧分享入口 share.q.zA0(Activity, QPhoto, KwaiOp)
+        // 4) 分享入口：旧版 share.q.zA0(Activity, QPhoto, KwaiOp)，新版 share.q.kA0(...)
         val shareQ = SHARE_Q.toHostClassOrNull()
-        val zA0 = shareQ?.findMethodOrNull { it.name == "zA0" && it.parameterCount >= 2 }
-        zA0?.hook(before = { p ->
+        val shareGo = shareQ?.findMethodOrNull {
+            (it.name == "zA0" || it.name == "kA0") && it.parameterCount >= 2
+        }
+        shareGo?.hook(before = { p ->
             for (arg in p.args) ShareMediaStore.captureFromObject(arg)
         })
-        HookEnv.log("video parser capture share.q.zA0: hooked=${zA0 != null}")
+        HookEnv.log("video parser capture share.q.${shareGo?.name}: hooked=${shareGo != null}")
     }
 
     // ---------------------------------------------------------------- 旧版分享面板
@@ -151,13 +172,21 @@ object VideoParserEntry : BaseHookItem() {
             HookEnv.log("video parser legacy presenter not found")
             return
         }
-        // 仅 hook yi()：它只在分享面板真正展开并填充图标时调用，避免挂在高频 onBind 上导致卡顿
-        val yi = cls.findMethodOrNull { it.name == "yi" && it.parameterCount == 0 }
-        yi?.hookAfter { p ->
+        // 仅 hook 分享面板展开填充入口：旧版 yi()，新版 Gi()（必须无参且返回 void）
+        val candidates = if (HostVersion.isLegacy) listOf("yi", "Gi") else listOf("Gi", "yi")
+        val entry = candidates.firstNotNullOfOrNull { name ->
+            cls.findMethodOrNull {
+                it.declaringClass == cls &&
+                    it.name == name &&
+                    it.parameterCount == 0 &&
+                    it.returnType == Void.TYPE
+            }
+        }
+        entry?.hookAfter { p ->
             val presenter = p.thisObject
             if (presenter != null) scheduleLegacyInject(presenter, 0)
         }
-        HookEnv.log("video parser legacy hooks: yi=${yi != null}")
+        HookEnv.log("video parser legacy hooks: ${entry?.name}=${entry != null}")
     }
 
     private fun scheduleLegacyInject(presenter: Any, attempt: Int) {
@@ -180,6 +209,7 @@ object VideoParserEntry : BaseHookItem() {
         if (root.parent == null) return false
         val qphoto = presenter.getFieldValueOrNull("e")
             ?: runCatching { presenter.callMethod("ti") }.getOrNull()
+            ?: runCatching { presenter.callMethod("Bi") }.getOrNull()
             ?: return false
         ShareMediaStore.setFromQPhoto(qphoto)
         val info = ShareMediaStore.resolveCurrent() ?: return false
@@ -317,9 +347,9 @@ data class ImageDownloadItem(
 
 /** 统一把解析到的媒体下载到系统 Download 目录。 */
 object MediaDownloader {
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/14.11.20.51705"
+    private val UA: String
+        get() = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/${HookEnv.hostVersionName.ifEmpty { "14.11.40.51911" }}"
 
     private val executor = Executors.newFixedThreadPool(3) { r ->
         Thread(r, "MotionHub-Download").apply { isDaemon = true }

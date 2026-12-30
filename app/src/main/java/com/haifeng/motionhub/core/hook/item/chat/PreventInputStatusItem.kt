@@ -50,20 +50,27 @@ private object PreventInputStatusManager {
             HookEnv.log("PreventInputStatus: $INPUT_MANAGER_CLASS not found")
             return
         }
-        // IMInputManager.c(String userId, int inputType, int inputState, long timeout, long lastReceive, callback)
+        // IMInputManager 旧版 c / 新版 a(String userId, int inputType, int inputState, long timeout, long lastReceive, callback)
         // inputState: 1=开始输入，0=取消输入；最终通过 passThrough 信令上报给服务器
-        val sendInput = inputManager.findMethodOrNull {
-            it.declaringClass == inputManager &&
-                it.name == "c" &&
-                it.parameterCount == 6 &&
-                it.parameterTypes[0] == String::class.java &&
-                it.parameterTypes[1] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[2] == Int::class.javaPrimitiveType
+        val legacy = HostVersion.isLegacy
+        val names = if (legacy) listOf("c", "a") else listOf("a", "c")
+        val sendInput = names.firstNotNullOfOrNull { name ->
+            inputManager.findMethodOrNull {
+                it.declaringClass == inputManager &&
+                    it.name == name &&
+                    it.parameterCount == 6 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[3] == Long::class.javaPrimitiveType &&
+                    it.parameterTypes[4] == Long::class.javaPrimitiveType
+            }
         }
         if (sendInput == null) {
-            HookEnv.log("PreventInputStatus: IMInputManager.c not found")
+            HookEnv.log("PreventInputStatus: IMInputManager sendInput not found")
             return
         }
+        val methodName = sendInput.name
         sendInput.hookBefore { param ->
             if (!featureActive) return@hookBefore
             val inputState = param.args.getOrNull(2) as? Int
@@ -72,15 +79,16 @@ private object PreventInputStatusManager {
             val callback = param.args.getOrNull(5)
             if (callback != null) {
                 runCatching {
-                    callback.javaClass.methods
+                    val invoke = callback.javaClass.methods
                         .firstOrNull { it.name == "invoke" && it.parameterCount == 1 }
-                        ?.invoke(callback, null)
+                        ?: return@runCatching
+                    invoke.invoke(callback, null)
                 }.onFailure { MotionLog.w("prevent input status callback failed: ${it.message}") }
             }
             if (logged.compareAndSet(false, true)) {
                 MotionLog.i("prevent input status: suppressed input signal state=$inputState")
             }
         }
-        HookEnv.log("PreventInputStatus: IMInputManager.c hook installed")
+        HookEnv.log("PreventInputStatus: IMInputManager.$methodName hook installed")
     }
 }
