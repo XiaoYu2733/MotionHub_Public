@@ -33,9 +33,6 @@ class PreventInputStatusItem : BaseSwitchFunctionHookItem() {
 }
 
 private object PreventInputStatusManager {
-    private const val INPUT_MANAGER_CLASS =
-        "com.kwai.kmp.imsdk.internal.logic.input.IMInputManager"
-
     @Volatile
     var featureActive: Boolean = false
 
@@ -45,32 +42,32 @@ private object PreventInputStatusManager {
     fun install() {
         if (installed) return
         installed = true
-        val inputManager = INPUT_MANAGER_CLASS.toHostClassOrNull()
+        if (!HostVersion.isSupported()) return
+        val inputManagerClass =
+            "com.kwai.kmp.imsdk.internal.logic.input.IMInputManager"
+        val inputManager = inputManagerClass.toHostClassOrNull()
         if (inputManager == null) {
-            HookEnv.log("PreventInputStatus: $INPUT_MANAGER_CLASS not found")
+            HookEnv.log("PreventInputStatus: $inputManagerClass not found")
             return
         }
-        // IMInputManager 旧版 c / 新版 a(String userId, int inputType, int inputState, long timeout, long lastReceive, callback)
+        // IMInputManager sendInput(String userId, int inputType, int inputState, long timeout, long lastReceive, callback)
         // inputState: 1=开始输入，0=取消输入；最终通过 passThrough 信令上报给服务器
-        val legacy = HostVersion.isLegacy
-        val names = if (legacy) listOf("c", "a") else listOf("a", "c")
-        val sendInput = names.firstNotNullOfOrNull { name ->
-            inputManager.findMethodOrNull {
-                it.declaringClass == inputManager &&
-                    it.name == name &&
-                    it.parameterCount == 6 &&
-                    it.parameterTypes[0] == String::class.java &&
-                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[2] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[3] == Long::class.javaPrimitiveType &&
-                    it.parameterTypes[4] == Long::class.javaPrimitiveType
-            }
+        val methodName =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "c" else "a"
+        val sendInput = inputManager.findMethodOrNull {
+            it.declaringClass == inputManager &&
+                it.name == methodName &&
+                it.parameterCount == 6 &&
+                it.parameterTypes[0] == String::class.java &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[3] == Long::class.javaPrimitiveType &&
+                it.parameterTypes[4] == Long::class.javaPrimitiveType
         }
         if (sendInput == null) {
-            HookEnv.log("PreventInputStatus: IMInputManager sendInput not found")
+            HookEnv.log("PreventInputStatus: $inputManagerClass.$methodName not found")
             return
         }
-        val methodName = sendInput.name
         sendInput.hookBefore { param ->
             if (!featureActive) return@hookBefore
             val inputState = param.args.getOrNull(2) as? Int
@@ -89,6 +86,6 @@ private object PreventInputStatusManager {
                 MotionLog.i("prevent input status: suppressed input signal state=$inputState")
             }
         }
-        HookEnv.log("PreventInputStatus: IMInputManager.$methodName hook installed")
+        HookEnv.log("PreventInputStatus: $inputManagerClass.$methodName hook installed")
     }
 }

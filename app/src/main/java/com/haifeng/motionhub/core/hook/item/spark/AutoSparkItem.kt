@@ -46,29 +46,32 @@ class AutoSparkItem : BaseSwitchFunctionHookItem(), IMethodFinder {
     override val hasSettingsPage: Boolean get() = true
 
     override fun startFind(finder: MethodFinder) {
-        val legacy = HostVersion.isLegacy
+        if (!HostVersion.isSupported()) return
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val friendClass = if (isLegacy) "aoj.c" else "mpj.c"
+        val groupClass = if (isLegacy) "aoj.c" else "mpj.c"
         HostSparkApi.sparkFriendListMethod = findAnnotated(
             finder, "sparkFriendList", "/rest/im/wd/chat/spot/imprint/friend/list",
-            if (legacy) "aoj.c" else "mpj.c", if (legacy) "G8" else "D8",
+            friendClass, if (isLegacy) "G8" else "D8",
             Long::class.javaPrimitiveType!!,
         )
         HostSparkApi.allImprintMethod = findAnnotated(
             finder, "allImprintInfo", "/rest/im/wd/user/chat/all/imprint/info",
-            if (legacy) "rzd.b" else "h0e.b", "c", List::class.java,
+            if (isLegacy) "rzd.b" else "h0e.b", "c", List::class.java,
         )
         HostSparkApi.groupImprintMethod = findAnnotated(
             finder, "groupImprintInfo", "/rest/im/wd/group/info/extra",
-            if (legacy) "aoj.c" else "mpj.c", if (legacy) "kb" else "ib",
+            groupClass, if (isLegacy) "kb" else "ib",
             String::class.java,
         )
         HostSparkApi.groupImprintNoticeMethod = findAnnotated(
             finder, "groupImprintNotice", "/rest/im/wd/group/imprint/notice/dialog",
-            if (legacy) "aoj.c" else "mpj.c", if (legacy) "Q9" else "O9",
+            groupClass, if (isLegacy) "Q9" else "O9",
             String::class.java,
         )
         HostSparkApi.interactiveSyncMethod = findAnnotated(
             finder, "interactiveAreaSync", "/rest/im/wd/user/session/interactiveArea/sync",
-            if (legacy) "aoj.c" else "mpj.c", if (legacy) "z9" else "x9",
+            groupClass, if (isLegacy) "z9" else "x9",
             String::class.java,
         )
     }
@@ -647,7 +650,9 @@ object HostSparkApi {
      * 读取宿主配置里的官方续火花/火花表情参数，仅在所有续火花 actionUrl/缓存都没有表情参数时兜底。
      */
     fun loadHostSparkEmotion(): SparkEmotion? {
-        val configClassName = if (HostVersion.isLegacy) "jxd.o" else "zxd.q"
+        if (!HostVersion.isSupported()) return null
+        val configClassName =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "jxd.o" else "zxd.q"
         runCatching {
             val hostClass = loadClass(configClassName)
             val method = hostClass.methods.firstOrNull {
@@ -862,8 +867,10 @@ object HostSparkApi {
 
     /** 读取当前账号好友列表（用于模块设置页勾选好友） */
     fun loadMyFriends(): List<SparkTarget> {
+        if (!HostVersion.isSupported()) return emptyList()
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
         // 1. 先读宿主好友本地缓存（即时返回）
-        val managerClassName = if (HostVersion.isLegacy) "qzd.e" else "g0e.e"
+        val managerClassName = if (isLegacy) "qzd.e" else "g0e.e"
         val manager = runCatching {
             loadClass(managerClassName).getDeclaredField("a").apply { isAccessible = true }.get(null)
         }.getOrNull()
@@ -900,7 +907,7 @@ object HostSparkApi {
                 it.name == "g" && it.parameterCount == 2 &&
                     it.parameterTypes[0] == String::class.java
             } ?: return@runCatching emptyList()
-            val traceClass = if (HostVersion.isLegacy) "e49.b" else "b59.b"
+            val traceClass = if (isLegacy) "e49.b" else "b59.b"
             val trace = runCatching {
                 loadClass(traceClass).getMethod("c", String::class.java).invoke(null, "MotionHub")
             }.getOrNull()
@@ -928,8 +935,10 @@ object HostSparkApi {
 
     /** 读取当前账号的群聊列表（用于模块设置页勾选群聊） */
     fun loadMyGroups(): List<SparkTarget> {
-        val serviceHolderClass = if (HostVersion.isLegacy) "ynj.f3" else "kpj.j3"
-        val methodNames = if (HostVersion.isLegacy) listOf("ta", "ua") else listOf("xa", "ya")
+        if (!HostVersion.isSupported()) return emptyList()
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val serviceHolderClass = if (isLegacy) "ynj.f3" else "kpj.j3"
+        val methodNames = if (isLegacy) listOf("ta", "ua") else listOf("xa", "ya")
         return runCatching {
             val holder = loadClass(serviceHolderClass)
             val getGroupService = holder.methods.firstOrNull { it.name == "d" && it.parameterCount == 0 }
@@ -1019,7 +1028,9 @@ object HostSparkApi {
     }
 
     private fun sendParams(params: Any) {
-        val senderClassName = if (HostVersion.isLegacy) "s7k.z" else "g9k.z"
+        if (!HostVersion.isSupported()) throw IllegalStateException("unsupported host version")
+        val senderClassName =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "s7k.z" else "g9k.z"
         val sender = loadClass(senderClassName).getDeclaredMethod(
             "b",
             loadClass("com.kwai.feature.api.social.message.send.message.SendMessageParams"),
@@ -1036,9 +1047,10 @@ object HostSparkApi {
         timeoutSec: Long = 10L,
     ): Boolean {
         return runCatching {
-            val legacySend = HostVersion.isLegacy
-            val kClass = loadClass(if (legacySend) "sr9.k" else "rs9.k")
-            val callbackClass = loadClass(if (legacySend) "sr9.t" else "rs9.t")
+            if (!HostVersion.isSupported()) return@runCatching false
+            val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+            val kClass = loadClass(if (isLegacy) "sr9.k" else "rs9.k")
+            val callbackClass = loadClass(if (isLegacy) "sr9.t" else "rs9.t")
             val label = "emotion target=$targetId type=$targetType emotion=${emotion.packageId}/${emotion.emotionId} interaction=${emotion.interactionType} scene=$scene"
             val cb = SendCallback(callbackClass, label)
             val builder = kClass.getDeclaredMethod(
@@ -1072,13 +1084,14 @@ object HostSparkApi {
     /** 旧版文本续火动作已移除：不再发送文字提示，统一使用快手表情消息。 */
     fun invokeActionUrl(url: String): Boolean {
         val context: Context = HookEnv.topActivity ?: HookEnv.hostApp
+        if (!HostVersion.isSupported()) return false
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
         var invoked = false
         runCatching {
-            val legacyRouter = HostVersion.isLegacy
-            val fClass = loadClass(if (legacyRouter) "bkd.f" else "rkd.f")
+            val fClass = loadClass(if (isLegacy) "bkd.f" else "rkd.f")
             val request = fClass.getDeclaredMethod("i", Context::class.java, String::class.java)
                 .invoke(null, context, url)
-            val eClass = loadClass(if (legacyRouter) "ujd.e" else "kkd.e")
+            val eClass = loadClass(if (isLegacy) "ujd.e" else "kkd.e")
             val dispatch = eClass.methods.firstOrNull { it.name == "d" && it.parameterCount == 2 }
                 ?: return@runCatching
             dispatch.invoke(null, request, null)
@@ -1089,13 +1102,17 @@ object HostSparkApi {
 
         runCatching {
             val schemeService = service(1502330936)
-            if (HostVersion.isLegacy) {
-                val ep9bClass = loadClass("ep9.b")
-                val wrapper = ep9bClass.getDeclaredConstructor(Context::class.java, String::class.java)
+            val wrapperClass: String? = if (isLegacy) "ep9.b" else null
+            val methodName = if (isLegacy) "c" else "a"
+            if (wrapperClass != null) {
+                val wrapper = loadClass(wrapperClass)
+                    .getDeclaredConstructor(Context::class.java, String::class.java)
                     .newInstance(context, url)
                 val handle = schemeService.javaClass.methods.firstOrNull {
-                    it.name == "c" && it.parameterCount == 1 && it.parameterTypes[0].isInstance(wrapper)
-                } ?: schemeService.javaClass.methods.firstOrNull { it.name == "c" && it.parameterCount == 1 }
+                    it.name == methodName && it.parameterCount == 1 && it.parameterTypes[0].isInstance(wrapper)
+                } ?: schemeService.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterCount == 1
+                }
                 if (handle != null) {
                     handle.invoke(schemeService, wrapper)
                     invoked = true
@@ -1103,11 +1120,11 @@ object HostSparkApi {
                 }
             } else {
                 val handle = schemeService.javaClass.methods.firstOrNull {
-                    it.name == "a" && it.parameterCount == 2 &&
+                    it.name == methodName && it.parameterCount == 2 &&
                         it.parameterTypes[0] == Context::class.java &&
                         it.parameterTypes[1] == String::class.java
                 } ?: schemeService.javaClass.methods.firstOrNull {
-                    it.name == "a" && it.parameterCount == 2 &&
+                    it.name == methodName && it.parameterCount == 2 &&
                         it.parameterTypes[1] == String::class.java
                 }
                 if (handle != null) {
@@ -1134,23 +1151,24 @@ object HostSparkApi {
     }
 
     private fun service(id: Int): Any {
-        val candidates = if (HostVersion.isLegacy) listOf("vbn.b", "sdn.b") else listOf("sdn.b", "vbn.b")
-        for (name in candidates) {
-            val cls = runCatching { loadClass(name) }.getOrNull() ?: continue
-            val method = cls.methods.firstOrNull {
-                it.name == "b" && it.parameterCount == 1 &&
-                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    java.lang.reflect.Modifier.isStatic(it.modifiers)
-            } ?: continue
-            val result = runCatching { method.invoke(null, id) }.getOrNull()
-            if (result != null) return result
-        }
-        throw IllegalStateException("服务 $id 不存在")
+        if (!HostVersion.isSupported()) throw IllegalStateException("unsupported host version")
+        val className =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "vbn.b" else "sdn.b"
+        val cls = loadClass(className)
+        val method = cls.methods.firstOrNull {
+            it.name == "b" && it.parameterCount == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                java.lang.reflect.Modifier.isStatic(it.modifiers)
+        } ?: throw IllegalStateException("服务 $id 定位方法不存在")
+        return runCatching { method.invoke(null, id) }.getOrNull()
+            ?: throw IllegalStateException("服务 $id 不存在")
     }
 
     private fun unwrapGan(raw: Any?): Any? {
         raw ?: return null
-        if (raw.javaClass.name != "gan.d" && raw.javaClass.name != "dcn.d") return raw
+        val wrapperClass =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "gan.d" else "dcn.d"
+        if (raw.javaClass.name != wrapperClass) return raw
         return runCatching {
             raw.javaClass.getMethod("a").invoke(raw)
         }.getOrNull() ?: field(raw, "a")

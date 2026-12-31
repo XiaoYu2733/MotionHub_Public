@@ -67,9 +67,6 @@ object FakeProfileCountsConfig {
 }
 
 private object FakeProfileCountsManager {
-    private const val LEGACY_PRESENTER_CLASS = "y8l.x"
-    private const val NEW_PRESENTER_CLASS = "sal.x"
-
     @Volatile
     var featureActive: Boolean = false
 
@@ -79,15 +76,16 @@ private object FakeProfileCountsManager {
     fun install() {
         if (installed) return
         installed = true
-        val legacy = HostVersion.isLegacy
-        val presenterName = if (legacy) LEGACY_PRESENTER_CLASS else NEW_PRESENTER_CLASS
+        if (!HostVersion.isSupported()) return
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val presenterName = if (isLegacy) "y8l.x" else "sal.x"
         val presenter = presenterName.toHostClassOrNull()
         if (presenter == null) {
             HookEnv.log("FakeProfileCounts: $presenterName not found")
             return
         }
-        // 旧版 Ei()，新版 Li()：主页数据刷新时先改写 UserOwnerCount 中的粉丝/关注/获赞原始值
-        val applyName = if (legacy) "Ei" else "Li"
+        // 主页数据刷新时先改写 UserOwnerCount 中的粉丝/关注/获赞原始值
+        val applyName = if (isLegacy) "Ei" else "Li"
         val applyCounts = presenter.findMethodOrNull {
             it.declaringClass == presenter && it.name == applyName && it.parameterCount == 0
         }
@@ -103,8 +101,8 @@ private object FakeProfileCountsManager {
                 MotionLog.i("fake profile counts: apply fans=$fans following=$following likes=$likes")
             }
         }
-        // 旧版 Bi(int)，新版 Ji(int)：粉丝数刷新入口（我自己的主页 / 菜单刷新）
-        val fansName = if (legacy) "Bi" else "Ji"
+        // 粉丝数刷新入口（我自己的主页 / 菜单刷新）
+        val fansName = if (isLegacy) "Bi" else "Ji"
         val updateFans = presenter.findMethodOrNull {
             it.declaringClass == presenter && it.name == fansName &&
                 it.parameterCount == 1 &&
@@ -118,8 +116,8 @@ private object FakeProfileCountsManager {
             // 避免“新粉丝 +N”把伪装的粉丝数扣减，并隐藏新粉丝增量
             runCatching { param.thisObject?.setFieldValue("K", 0) }
         }
-        // 旧版 Ci(int)，新版 Ki(int)：关注数刷新入口
-        val followingName = if (legacy) "Ci" else "Ki"
+        // 关注数刷新入口
+        val followingName = if (isLegacy) "Ci" else "Ki"
         val updateFollowing = presenter.findMethodOrNull {
             it.declaringClass == presenter && it.name == followingName &&
                 it.parameterCount == 1 &&
@@ -132,7 +130,7 @@ private object FakeProfileCountsManager {
             param.args[0] = fake
         }
         // 伪装值直接显示完整数字，避免再被缩写
-        val formatFansName = if (legacy) "qi" else "yi"
+        val formatFansName = if (isLegacy) "qi" else "yi"
         val formatFans = presenter.findMethodOrNull {
             it.declaringClass == presenter && it.name == formatFansName &&
                 it.parameterCount == 1 &&
@@ -149,7 +147,7 @@ private object FakeProfileCountsManager {
             )
             if (value in fakeValues) param.result = value.toString()
         }
-        val formatOtherName = if (legacy) "ri" else "zi"
+        val formatOtherName = if (isLegacy) "ri" else "zi"
         val formatOther = presenter.findMethodOrNull {
             it.declaringClass == presenter && it.name == formatOtherName &&
                 it.parameterCount == 1 &&

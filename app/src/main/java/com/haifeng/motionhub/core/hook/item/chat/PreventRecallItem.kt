@@ -26,6 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val RECALLED_TEXT = "该消息已撤回"
 
+private data class RecallConversion(
+    val className: String,
+    val methodName: String,
+    val paramTypeName: String,
+    val typeFactory: Boolean = false,
+)
+
 /** 辅助功能/聊天/消息防撤回：对方撤回消息后仍展示原始消息内容，并在气泡上贴上“该消息已撤回”标签（自己撤回的不拦截）。 */
 @HookItem("辅助功能/聊天/消息防撤回")
 class PreventRecallItem : BaseSwitchFunctionHookItem() {
@@ -65,20 +72,29 @@ private object PreventRecallManager {
     fun install() {
         if (installed) return
         installed = true
-        val legacy = HostVersion.isLegacy
+        if (!HostVersion.isSupported()) return
 
         // 新架构 KMP 消息 -> 应用消息转换入口：消息列表/聊天刷新/插件转换
-        var conversionHooks = 0
-        if (legacy) {
-            if (hookConversion("jpj.a", "y", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
-            if (hookConversion("kzj.j", "c", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
-            if (hookConversion("gta.e", "a", "kta.a")) conversionHooks++
-            if (hookTypeFactory("n6k.a", "a", "kta.a")) conversionHooks++
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val conversions = if (isLegacy) {
+            listOf(
+                RecallConversion("jpj.a", "y", "com.kwai.imsdk.msg.KwaiMsg"),
+                RecallConversion("kzj.j", "c", "com.kwai.imsdk.msg.KwaiMsg"),
+                RecallConversion("gta.e", "a", "kta.a"),
+                RecallConversion("n6k.a", "a", "kta.a", typeFactory = true),
+            )
         } else {
-            if (hookConversion("x0k.j", "c", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
-            if (hookConversion("vqj.a", "y", "com.kwai.imsdk.msg.KwaiMsg")) conversionHooks++
-            if (hookConversion("fua.e", "a", "jua.a")) conversionHooks++
-            if (hookTypeFactory("b8k.a", "a", "jua.a")) conversionHooks++
+            listOf(
+                RecallConversion("x0k.j", "c", "com.kwai.imsdk.msg.KwaiMsg"),
+                RecallConversion("vqj.a", "y", "com.kwai.imsdk.msg.KwaiMsg"),
+                RecallConversion("fua.e", "a", "jua.a"),
+                RecallConversion("b8k.a", "a", "jua.a", typeFactory = true),
+            )
+        }
+        var conversionHooks = 0
+        for (conversion in conversions) {
+            val hooked = if (conversion.typeFactory) hookTypeFactory(conversion) else hookConversion(conversion)
+            if (hooked) conversionHooks++
         }
 
         // KMP 本地消息入库保护：对方撤回时若本地已缓存原始消息，不再让撤回消息覆盖数据库
@@ -103,7 +119,7 @@ private object PreventRecallManager {
         }
 
         // 聊天气泡撤回提示统一显示“该消息已撤回”
-        val recalledBase = "com.kwai.imsdk.msg.RecalledMsg".toHostClassOrNull()
+        val recalledBase = RECALLED_MSG_CLASS.toHostClassOrNull()
         val noticeMethod = recalledBase?.findMethodOrNull {
             it.declaringClass == recalledBase &&
                 it.name == "getNotice" &&
@@ -120,7 +136,7 @@ private object PreventRecallManager {
             }
         }
         // 撤回气泡不再追加“重新编辑”链接，只显示统一文案
-        val recallHelperName = if (legacy) "vak.d2" else "jck.j2"
+        val recallHelperName = if (isLegacy) "vak.d2" else "jck.j2"
         val recallHelper = recallHelperName.toHostClassOrNull()
         val isSelfSender = recallHelper?.findMethodOrNull {
             it.declaringClass == recallHelper &&
@@ -136,9 +152,9 @@ private object PreventRecallManager {
             }
         }
 
-        // 所有消息气泡的统一绑定入口：旧版 wuj.i.d2，新版 jwj.i.a2
-        val presenterClassName = if (legacy) "wuj.i" else "jwj.i"
-        val presenterMethodName = if (legacy) "d2" else "a2"
+        // 所有消息气泡的统一绑定入口
+        val presenterClassName = if (isLegacy) "wuj.i" else "jwj.i"
+        val presenterMethodName = if (isLegacy) "d2" else "a2"
         val presenterBase = presenterClassName.toHostClassOrNull()
         val presenterBindMethod = presenterBase?.findMethodOrNull {
             it.declaringClass == presenterBase &&
@@ -164,15 +180,15 @@ private object PreventRecallManager {
         )
     }
 
-    private fun hookConversion(className: String, methodName: String, paramTypeName: String): Boolean {
-        val cls = className.toHostClassOrNull() ?: return false
+    private fun hookConversion(spec: RecallConversion): Boolean {
+        val cls = spec.className.toHostClassOrNull() ?: return false
         val method = cls.findMethodOrNull {
             it.declaringClass == cls &&
-                it.name == methodName &&
+                it.name == spec.methodName &&
                 it.parameterCount == 1 &&
-                it.parameterTypes[0].name == paramTypeName
+                it.parameterTypes[0].name == spec.paramTypeName
         } ?: return false
-        val label = "$className.$methodName"
+        val label = "${spec.className}.${spec.methodName}"
         method.hookAfter { param ->
             if (!featureActive) return@hookAfter
             val replaced = restoreOriginMessage(param.result, label) ?: return@hookAfter
@@ -181,16 +197,16 @@ private object PreventRecallManager {
         return true
     }
 
-    private fun hookTypeFactory(className: String, methodName: String, paramTypeName: String): Boolean {
-        val cls = className.toHostClassOrNull() ?: return false
+    private fun hookTypeFactory(spec: RecallConversion): Boolean {
+        val cls = spec.className.toHostClassOrNull() ?: return false
         val method = cls.findMethodOrNull {
             it.declaringClass == cls &&
-                it.name == methodName &&
+                it.name == spec.methodName &&
                 it.parameterCount == 2 &&
-                it.parameterTypes[0].name == paramTypeName &&
+                it.parameterTypes[0].name == spec.paramTypeName &&
                 it.parameterTypes[1] == Int::class.javaPrimitiveType
         } ?: return false
-        val label = "$className.$methodName"
+        val label = "${spec.className}.${spec.methodName}"
         method.hookAfter { param ->
             if (!featureActive) return@hookAfter
             val replaced = restoreOriginMessage(param.result, label) ?: return@hookAfter

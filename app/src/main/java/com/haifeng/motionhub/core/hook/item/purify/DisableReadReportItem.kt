@@ -35,9 +35,6 @@ class DisableReadReportItem : BaseSwitchFunctionHookItem() {
  * 阅读私聊好友消息时只在本地标记已读，不向服务器上报已读回执。
  */
 object ReadReportDisabler {
-    private const val MANAGER_CLASS =
-        "com.kwai.kmp.imsdk.internal.logic.conversation.IMConversationManager"
-
     @Volatile
     var featureActive: Boolean = true
 
@@ -46,35 +43,39 @@ object ReadReportDisabler {
     private val loggedReadAll = AtomicBoolean(false)
 
     private val unitValue: Any? by lazy {
-        val candidates = if (HostVersion.isLegacy) listOf("xkn.s1", "umn.s1") else listOf("umn.s1", "xkn.s1")
-        candidates.firstNotNullOfOrNull { name ->
-            runCatching {
-                Class.forName(name, false, HookEnv.hostClassLoader)
-                    .getDeclaredField("a").apply { isAccessible = true }.get(null)
-            }.getOrNull()
-        } ?: Unit
+        val unitClass =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "xkn.s1" else "umn.s1"
+        runCatching {
+            Class.forName(unitClass, false, HookEnv.hostClassLoader)
+                .getDeclaredField("a").apply { isAccessible = true }.get(null)
+        }.getOrNull() ?: Unit
     }
 
     fun install() {
         if (installed) return
         installed = true
-        val managerClass = MANAGER_CLASS.toHostClassOrNull()
-        if (managerClass == null) {
-            HookEnv.log("ReadReportDisabler: $MANAGER_CLASS not found")
+        if (!HostVersion.isSupported()) return
+        val managerClass =
+            "com.kwai.kmp.imsdk.internal.logic.conversation.IMConversationManager"
+        val manager = managerClass.toHostClassOrNull()
+        if (manager == null) {
+            HookEnv.log("ReadReportDisabler: $managerClass not found")
             return
         }
 
-        // sendConversationReadRequest：旧版 z0(tjb.a, long, Continuation)，新版 A0(skb.a, long, boolean, enn.a)
-        val sendRead = managerClass.findMethodOrNull {
-            it.declaringClass == managerClass && (
-                (it.name == "z0" && it.parameterCount == 3 &&
-                    it.parameterTypes[0].name == "tjb.a" &&
-                    it.parameterTypes[1] == Long::class.javaPrimitiveType) ||
-                    (it.name == "A0" && it.parameterCount == 4 &&
-                        !it.parameterTypes[0].isPrimitive &&
-                        it.parameterTypes[1] == Long::class.javaPrimitiveType &&
-                        it.parameterTypes[2] == Boolean::class.javaPrimitiveType)
-                )
+        // sendConversationReadRequest(chatTarget, long readSeq, [boolean, Continuation])
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val readMethodName = if (isLegacy) "z0" else "A0"
+        val readTargetClass = if (isLegacy) "tjb.a" else "skb.a"
+        val readParamCount = if (isLegacy) 3 else 4
+        val sendRead = manager.findMethodOrNull {
+            it.declaringClass == manager &&
+                it.name == readMethodName &&
+                it.parameterCount == readParamCount &&
+                it.parameterTypes[0].name == readTargetClass &&
+                it.parameterTypes[1] == Long::class.javaPrimitiveType &&
+                (readParamCount < 4 ||
+                    it.parameterTypes[2] == Boolean::class.javaPrimitiveType)
         }
         if (sendRead != null) {
             val readName = sendRead.name
@@ -109,25 +110,27 @@ object ReadReportDisabler {
             HookEnv.log("ReadReportDisabler: sendConversationReadRequest not found")
         }
 
-        // 旧版 sendMessageReadAllRequest(A0(int, hln.a))：发送 Message.ReadAll
-        val sendReadAllOld = managerClass.findMethodOrNull {
-            it.declaringClass == managerClass && it.name == "A0" && it.parameterCount == 2 &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[1].name == "hln.a"
-        }
-        if (sendReadAllOld != null) {
-            sendReadAllOld.hookBefore { param ->
-                if (!featureActive) return@hookBefore
-                if (loggedReadAll.compareAndSet(false, true)) {
-                    MotionLog.i("read report: suppressing Message.ReadAll")
-                }
-                param.result = unitValue
+        if (isLegacy) {
+            // 旧版 sendMessageReadAllRequest(int, Continuation)
+            val sendReadAllOld = manager.findMethodOrNull {
+                it.declaringClass == manager &&
+                    it.name == "A0" &&
+                    it.parameterCount == 2 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1].name == "hln.a"
             }
-            HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed (A0)")
-        }
-
-        // 新版 Message.ReadAll 统一走 alb.d.a(boolean, List, List, String, String, int, Continuation)
-        if (HostVersion.isNew) {
+            if (sendReadAllOld != null) {
+                sendReadAllOld.hookBefore { param ->
+                    if (!featureActive) return@hookBefore
+                    if (loggedReadAll.compareAndSet(false, true)) {
+                        MotionLog.i("read report: suppressing Message.ReadAll")
+                    }
+                    param.result = unitValue
+                }
+                HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed (A0)")
+            }
+        } else {
+            // 新版 Message.ReadAll 统一走 alb.d.a(boolean, List, List, String, String, int, Continuation)
             val readAllSender = "alb.d".toHostClassOrNull()
             val sendReadAllNew = readAllSender?.findMethodOrNull {
                 it.declaringClass == readAllSender &&
@@ -155,14 +158,14 @@ object ReadReportDisabler {
                 }
                 HookEnv.log("ReadReportDisabler: Message.ReadAll hook installed (alb.d.a)")
             } else {
-                HookEnv.log("ReadReportDisabler: new Message.ReadAll sender(alb.d.a) not found")
+                HookEnv.log("ReadReportDisabler: Message.ReadAll sender(alb.d.a) not found")
             }
         }
     }
 
     /**
      * 新版 markAllConversationAsReadWithReadPending 会强转返回值为 alb.j 并读取 qmb.t4，
-     * 因此伪造一个 errorCode=0、响应为 qmb.t4(0) 的成功 PacketResponseData。
+     * 因此伪造一个 errorCode=0、响应为 qmb.t4(0) 的成功包。
      */
     private fun createFakeReadAllResponse(): Any? = runCatching {
         val jClass = Class.forName("alb.j", false, HookEnv.hostClassLoader)

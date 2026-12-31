@@ -40,20 +40,6 @@ class HideMessageBadgeItem : BaseSwitchFunctionHookItem() {
 }
 
 private object HideMessageBadgeManager {
-    private const val LEGACY_PRESENTER_CLASS = "fui.a"
-    private const val NEW_PRESENTER_CLASS = "qvi.a"
-    private const val LEGACY_BADGE_CLASS = "be9.k"
-    private const val NEW_BADGE_CLASS = "ze9.k"
-    private const val BOTTOM_TAB_VIEW_CLASS =
-        "com.yxcorp.gifshow.homepage.kcube.actionbar.bottom.widget.BottomTabView"
-
-    private val presenterClassName: String
-        get() = if (HostVersion.isLegacy) LEGACY_PRESENTER_CLASS else NEW_PRESENTER_CLASS
-    private val badgeClassName: String
-        get() = if (HostVersion.isLegacy) LEGACY_BADGE_CLASS else NEW_BADGE_CLASS
-    private val applyMethodName: String
-        get() = if (HostVersion.isLegacy) "oi" else "wi"
-
     @Volatile
     var featureActive: Boolean = false
 
@@ -66,14 +52,17 @@ private object HideMessageBadgeManager {
     fun install() {
         if (installed) return
         installed = true
-        val presenterName = presenterClassName
+        if (!HostVersion.isSupported()) return
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val presenterName = if (isLegacy) "fui.a" else "qvi.a"
         val presenterClass = presenterName.toHostClassOrNull()
         if (presenterClass == null) {
             HookEnv.log("HideMessageBadge: $presenterName not found")
             return
         }
-        // 旧版 fui.a.oi(be9.k)，新版 qvi.a.wi(ze9.k)：把 TabelBadge 应用到 BottomTabView 前拦截，消息 Tab 替换为隐藏 badge
-        val methodName = applyMethodName
+        // 把 TabBadge 应用到 BottomTabView 前拦截，消息 Tab 替换为隐藏 badge
+        val methodName = if (isLegacy) "oi" else "wi"
+        val badgeClassName = if (isLegacy) "be9.k" else "ze9.k"
         val applyBadge = presenterClass.findMethodOrNull {
             it.declaringClass == presenterClass &&
                 it.name == methodName &&
@@ -118,6 +107,8 @@ private object HideMessageBadgeManager {
     }
 
     private fun createHiddenBadge(): Any? {
+        val badgeClassName =
+            if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "be9.k" else "ze9.k"
         val badgeClass = badgeClassName.toHostClassOrNull() ?: return null
         return runCatching {
             badgeClass.findMethodOrNull {
@@ -137,10 +128,13 @@ private object HideMessageBadgeManager {
 
     private fun traverse(view: View?) {
         if (view == null) return
-        if (view.javaClass.name == BOTTOM_TAB_VIEW_CLASS && isMessageBottomTabView(view)) {
+        val bottomTabViewClass =
+            "com.yxcorp.gifshow.homepage.kcube.actionbar.bottom.widget.BottomTabView"
+        if (view.javaClass.name == bottomTabViewClass && isMessageBottomTabView(view)) {
             val badge = if (featureActive) createHiddenBadge() else lastMessageBadge
             if (badge != null) {
-                val targetBadgeName = badgeClassName
+                val targetBadgeName =
+                    if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) "be9.k" else "ze9.k"
                 runCatching {
                     view.javaClass.findMethodOrNull {
                         it.name == "a" && it.parameterCount == 1 &&

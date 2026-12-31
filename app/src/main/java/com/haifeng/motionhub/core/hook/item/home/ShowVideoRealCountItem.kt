@@ -33,12 +33,6 @@ class ShowVideoRealCountItem : BaseSwitchFunctionHookItem() {
 }
 
 private object VideoRealCountManager {
-    private const val TEXT_UTILS_CLASS = "com.yxcorp.utility.TextUtils"
-    private const val LEGACY_SHARE_COUNT_HELPER_CLASS = "wvd.a"
-    private const val NEW_SHARE_COUNT_HELPER_CLASS = "mwd.a"
-    private const val COMMENT_VIEW_MODEL_CLASS =
-        "com.kwai.slide.play.detail.common.rightactionbar.comment.CommentViewModel"
-
     @Volatile
     var featureActive: Boolean = false
 
@@ -48,14 +42,20 @@ private object VideoRealCountManager {
     fun install() {
         if (installed) return
         installed = true
-        hookTextUtilsFormat()
-        hookShareCountHelper()
-        hookCommentCountCap()
+        if (!HostVersion.isSupported()) return
+        hookTextUtilsFormat("com.yxcorp.utility.TextUtils")
+        val shareCountHelper = if (HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705) {
+            "wvd.a"
+        } else {
+            "mwd.a"
+        }
+        hookShareCountHelper(shareCountHelper)
+        hookCommentCountCap("com.kwai.slide.play.detail.common.rightactionbar.comment.CommentViewModel")
     }
 
     /** 评论数超过 1000 时部分配置会显示 999+/9999+，这里关闭该上限以显示真实数字。 */
-    private fun hookCommentCountCap() {
-        val commentVm = COMMENT_VIEW_MODEL_CLASS.toHostClassOrNull() ?: return
+    private fun hookCommentCountCap(commentViewModelClass: String) {
+        val commentVm = commentViewModelClass.toHostClassOrNull() ?: return
         val setComment = commentVm.findMethodOrNull {
             it.declaringClass == commentVm &&
                 it.name == "k" &&
@@ -69,14 +69,14 @@ private object VideoRealCountManager {
                 ?: return@hookBefore
             runCatching { config.setFieldValue("z", false) }
         }
-        HookEnv.log("VideoRealCount: CommentViewModel cap hook installed=${setComment != null}")
+        HookEnv.log("VideoRealCount: $commentViewModelClass cap hook installed=${setComment != null}")
     }
 
     /** TextUtils.P(long, boolean)：详情页点赞/评论/收藏数量格式化入口。 */
-    private fun hookTextUtilsFormat() {
-        val textUtils = TEXT_UTILS_CLASS.toHostClassOrNull()
+    private fun hookTextUtilsFormat(textUtilsClass: String) {
+        val textUtils = textUtilsClass.toHostClassOrNull()
         if (textUtils == null) {
-            HookEnv.log("VideoRealCount: $TEXT_UTILS_CLASS not found")
+            HookEnv.log("VideoRealCount: $textUtilsClass not found")
             return
         }
         val format = textUtils.findMethodOrNull {
@@ -87,7 +87,7 @@ private object VideoRealCountManager {
                 it.parameterTypes[1] == Boolean::class.javaPrimitiveType
         }
         if (format == null) {
-            HookEnv.log("VideoRealCount: TextUtils.P not found")
+            HookEnv.log("VideoRealCount: $textUtilsClass.P not found")
             return
         }
         format.hookAfter { param ->
@@ -95,15 +95,14 @@ private object VideoRealCountManager {
             val value = param.args.getOrNull(0) as? Long ?: return@hookAfter
             param.result = value.toString()
             if (logged.compareAndSet(false, true)) {
-                MotionLog.i("real video count: TextUtils.P hook active")
+                MotionLog.i("real video count: $textUtilsClass.P hook active")
             }
         }
-        HookEnv.log("VideoRealCount: TextUtils.P hook installed")
+        HookEnv.log("VideoRealCount: $textUtilsClass.P hook installed")
     }
 
-    /** 旧版 wvd.a.a / 新版 mwd.a.a(int,int,int,QPhoto)：视频页转发数量文本入口。 */
-    private fun hookShareCountHelper() {
-        val helperName = if (HostVersion.isLegacy) LEGACY_SHARE_COUNT_HELPER_CLASS else NEW_SHARE_COUNT_HELPER_CLASS
+    /** 视频页转发数量文本入口：a(int,int,int,QPhoto)。 */
+    private fun hookShareCountHelper(helperName: String) {
         val helper = helperName.toHostClassOrNull()
         if (helper == null) {
             HookEnv.log("VideoRealCount: $helperName not found")

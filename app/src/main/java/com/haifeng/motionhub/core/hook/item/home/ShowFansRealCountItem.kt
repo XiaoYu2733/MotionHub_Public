@@ -30,9 +30,6 @@ class ShowFansRealCountItem : BaseSwitchFunctionHookItem() {
 }
 
 private object FansRealCountManager {
-    private const val LEGACY_PRESENTER_CLASS = "y8l.x"
-    private const val NEW_PRESENTER_CLASS = "sal.x"
-
     @Volatile
     var featureActive: Boolean = false
 
@@ -42,15 +39,19 @@ private object FansRealCountManager {
     fun install() {
         if (installed) return
         installed = true
-        val legacy = HostVersion.isLegacy
-        val presenterName = if (legacy) LEGACY_PRESENTER_CLASS else NEW_PRESENTER_CLASS
+        if (!HostVersion.isSupported()) return
+        val isLegacy = HostVersion.getVersionCode() == HostVersion.KUAISHOU_14_11_20_51705
+        val presenterName = if (isLegacy) "y8l.x" else "sal.x"
         val presenter = presenterName.toHostClassOrNull()
         if (presenter == null) {
             HookEnv.log("FansRealCount: $presenterName not found")
             return
         }
-        // 旧版 qi(long)/ri(long)，新版 yi(long)/zi(long)：粉丝数 / 关注、获赞、朋友数
-        val names = if (legacy) listOf("qi", "ri") else listOf("yi", "zi")
+        // 粉丝数 / 关注、获赞、朋友数格式化入口
+        val names = listOf(
+            if (isLegacy) "qi" else "yi",
+            if (isLegacy) "ri" else "zi",
+        )
         for (name in names) {
             val format = presenter.findMethodOrNull {
                 it.declaringClass == presenter &&

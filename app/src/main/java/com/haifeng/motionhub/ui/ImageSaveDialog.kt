@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.haifeng.motionhub.R
 import com.haifeng.motionhub.core.HookEnv
+import com.haifeng.motionhub.core.util.HostVersion
 import com.haifeng.motionhub.core.log.MotionLog
 import com.haifeng.motionhub.core.parser.ImageDownloadItem
 import com.haifeng.motionhub.core.parser.MediaDownloader
@@ -371,7 +372,7 @@ private sealed interface ThumbLoadState {
 private object ImageThumbLoader {
     private val UA: String
         get() = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/${HookEnv.hostVersionName.ifEmpty { "14.11.40.51911" }}"
+            "Chrome/120.0.0.0 Mobile Safari/537.36 Kwai/${HookEnv.hostVersionName.ifEmpty { HostVersion.defaultVersionName }}"
     private const val MAX_THUMB_PX = 360
     private const val MAX_BYTES = 20 * 1024 * 1024
 
